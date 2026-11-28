@@ -14,7 +14,7 @@ namespace CS2Votes;
 public sealed partial class CS2Votes : BasePlugin, IPluginConfig<PluginConfig>
 {
     public override string ModuleName => "CS2Votes";
-    public override string ModuleVersion => "1.1.4";
+    public override string ModuleVersion => "1.1.5";
     public override string ModuleAuthor => "OrangStudio";
     public override string ModuleDescription => "Workshop map voting RTV";
     public PluginConfig Config { get; set; } = new();
@@ -30,6 +30,9 @@ public sealed partial class CS2Votes : BasePlugin, IPluginConfig<PluginConfig>
     private DateTime _mapStartedAt = DateTime.UtcNow;
     private bool _changing;
     private CounterStrikeSharp.API.Modules.Timers.Timer? _changeTimer;
+    // Level change drops humans until they reconnect. That gap is not an empty server.
+    private DateTime _suppressEmptyHomeUntil = DateTime.MinValue;
+    private const int ReconnectGraceSeconds = 90;
 
     //lifecycle
     public void OnConfigParsed(PluginConfig config)
@@ -285,6 +288,14 @@ public sealed partial class CS2Votes : BasePlugin, IPluginConfig<PluginConfig>
     {
         if (_changing)
             return;
+        // Same-map reload is the empty-server clock reset. A live vote must not do it.
+        if (!reloadCurrent && _currentMap?.Id == map.Id)
+        {
+            Logger.LogInformation("Staying on {Name}. The same map reloads only when nobody is online.", map.Name);
+            return;
+        }
+        if (HumanAround())
+            _suppressEmptyHomeUntil = DateTime.UtcNow.AddSeconds(ReconnectGraceSeconds);
         _changing = true;
         _nextMap = map;
         _state.PendingId = map.Id;
@@ -428,6 +439,7 @@ public sealed partial class CS2Votes : BasePlugin, IPluginConfig<PluginConfig>
         if (!IsHuman(player))
             return HookResult.Continue;
 
+        _suppressEmptyHomeUntil = DateTime.MinValue;
         CancelEmptyHome();
         _emptySince = DateTime.MinValue;
         AddTimer(10f, () =>

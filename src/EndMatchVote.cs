@@ -62,7 +62,8 @@ public sealed partial class CS2Votes
         ApplyServerSettings();
 
         // Nobody online: stay on the first map. Do not roll the mapgroup.
-        if (Humans().Count == 0)
+        // A player still connecting counts. Only a bot-only server reloads in place.
+        if (!HumanAround())
         {
             HoldEmptyServer();
             return HookResult.Continue;
@@ -357,7 +358,10 @@ public sealed partial class CS2Votes
         {
             if (total == 0 || counts.Length == 0)
             {
-                chosen = HomeMap;
+                // Ballot already left the current map out. Home is often that
+                // same map, and reloading it is only for a server with no humans.
+                chosen = _voteOptions.FirstOrDefault(m => m.Id != _currentMap?.Id)
+                    ?? _voteOptions.FirstOrDefault();
             }
             else
             {
@@ -386,6 +390,12 @@ public sealed partial class CS2Votes
         _votePollTimer = null;
         CloseAllHudMenus();
 
+        if (chosen == null)
+        {
+            Logger.LogInformation("Vote ended with no other map. Staying on {Map}.", _currentMap?.Name ?? Server.MapName);
+            return;
+        }
+
         var raw = GameRules?.EndMatchMapVoteWinner ?? -1;
         var cell = -1;
         if (GameRules != null && raw >= 0 && raw < GameRules.EndMatchMapGroupVoteOptions.Length)
@@ -394,7 +404,7 @@ public sealed partial class CS2Votes
             string.Join(", ", _voteOptions.Select((m, i) => $"{m.Name}={counts[i]}")),
             raw, cell, chosen.Name);
 
-        if (Humans().Count == 0)
+        if (!HumanAround())
         {
             HoldEmptyServer();
             return;
@@ -458,16 +468,21 @@ public sealed partial class CS2Votes
         ScheduleMapChange(HomeMap, 0.1f, "reset match clock", reloadCurrent: true);
     }
 
+    // Humans drop for the whole level load. A 5s check in that window
+    // sees nobody and pulls a voted map back to the home map.
+    private bool EmptyRedirectBlocked() =>
+        DateTime.UtcNow < _suppressEmptyHomeUntil || HumanAround();
+
     private void WatchEmptyServer()
     {
-        if (Humans().Count > 0 || Config.Maps.Count == 0 || _changing || _emptyHomeTimer != null || _voteActive)
+        if (EmptyRedirectBlocked() || Config.Maps.Count == 0 || _changing || _emptyHomeTimer != null || _voteActive)
             return;
         if (_currentMap?.Id == HomeMap.Id)
             return;
         _emptyHomeTimer = AddTimer(5f, () =>
         {
             _emptyHomeTimer = null;
-            if (Humans().Count > 0 || _changing || _voteActive || _intermissionHandled)
+            if (EmptyRedirectBlocked() || _changing || _voteActive || _intermissionHandled)
                 return;
             if (_currentMap?.Id == HomeMap.Id)
                 return;
