@@ -18,9 +18,19 @@ public sealed partial class CS2Votes
     private readonly Dictionary<ulong, int> _seenNativeVotes = [];
     private CounterStrikeSharp.API.Modules.Timers.Timer? _votePollTimer;
     private CounterStrikeSharp.API.Modules.Timers.Timer? _emptyHomeTimer;
+    private DateTime _emptySince = DateTime.MinValue;
+    private DateTime _nextEmptyCheck = DateTime.MinValue;
 
     // First Maps entry. Aim lists aim_redline, casual lists de_dust2.
     private MapEntry HomeMap => Config.Maps[0];
+
+    // curtime is a 32-bit float. After about a day on one map its step is
+    // coarser than a tick and player animations go slow. mp_restartgame does
+    // not reset it. With nobody in the server, curtime also stops, so a check
+    // against Server.CurrentTime never reaches a threshold. Reload the home
+    // map from the wall clock instead.
+    private const double EmptyReloadSeconds = 30 * 60;
+    private const double EmptySettleSeconds = 20;
 
     private void ResetEndMatchVote()
     {
@@ -402,21 +412,50 @@ public sealed partial class CS2Votes
         ScheduleMapChange(chosen, Config.EndMatchVote.ChangeDelaySeconds, "end-of-match vote");
     }
 
-    // Empty server stays on the first map. A different map is loaded once, then held.
+    // Empty server goes to the first map. Reloading that same map resets curtime.
+    // mp_restartgame does not.
     private void HoldEmptyServer()
     {
         CancelEmptyHome();
         var home = HomeMap;
         SetConVar("mp_match_end_changelevel", "0");
         SetConVar("mp_endmatch_votenextmap", "0");
-        if (_currentMap?.Id == home.Id)
+        var same = _currentMap?.Id == home.Id;
+        if (same)
+            Logger.LogInformation("No players online. Reloading {Map} to reset the match clock.", home.Name);
+        else
+            Logger.LogInformation("No players online. Next map is {Map}.", home.Name);
+        ScheduleMapChange(home, Config.EndMatchVote.ChangeDelaySeconds, same ? "reset match clock" : "empty server", reloadCurrent: same);
+    }
+
+    // Game timers follow curtime, which does not advance while nobody is in,
+    // so a match that never ends would keep the same clock until a process restart.
+    private void WatchEmptyMap()
+    {
+        var now = DateTime.UtcNow;
+        if (now < _nextEmptyCheck)
+            return;
+        _nextEmptyCheck = now.AddSeconds(1);
+        if (Config.Maps.Count == 0 || _changing || _voteActive)
+            return;
+
+        if (HumanAround())
         {
-            Logger.LogInformation("No players online. Staying on {Map}.", home.Name);
-            Server.ExecuteCommand("mp_restartgame 1");
+            _emptySince = DateTime.MinValue;
             return;
         }
-        Logger.LogInformation("No players online. Next map is {Map}.", home.Name);
-        ScheduleMapChange(home, Config.EndMatchVote.ChangeDelaySeconds, "empty server");
+
+        if (_emptySince == DateTime.MinValue)
+            _emptySince = now;
+        if ((now - _mapStartedAt).TotalSeconds < EmptySettleSeconds)
+            return;
+        if (_currentMap?.Id != HomeMap.Id)
+            return;
+        if ((now - _emptySince).TotalSeconds < EmptyReloadSeconds)
+            return;
+
+        Logger.LogInformation("No players for {Seconds:0}s. Reloading {Map} to reset the match clock.", (now - _emptySince).TotalSeconds, HomeMap.Name);
+        ScheduleMapChange(HomeMap, 0.1f, "reset match clock", reloadCurrent: true);
     }
 
     private void WatchEmptyServer()

@@ -69,6 +69,7 @@ public sealed partial class CS2Votes
 
     private void OnTickHudMenus()
     {
+        WatchEmptyMap();
         if (_hudMenus.Count == 0)
             return;
 

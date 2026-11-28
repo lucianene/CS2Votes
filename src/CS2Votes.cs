@@ -14,7 +14,7 @@ namespace CS2Votes;
 public sealed partial class CS2Votes : BasePlugin, IPluginConfig<PluginConfig>
 {
     public override string ModuleName => "CS2Votes";
-    public override string ModuleVersion => "1.1.1";
+    public override string ModuleVersion => "1.1.4";
     public override string ModuleAuthor => "OrangStudio";
     public override string ModuleDescription => "Workshop map voting RTV";
     public PluginConfig Config { get; set; } = new();
@@ -89,6 +89,7 @@ public sealed partial class CS2Votes : BasePlugin, IPluginConfig<PluginConfig>
         if (hotReload)
         {
             _currentMap = ResolveCurrentMap();
+            _emptySince = DateTime.MinValue;
             ApplyServerSettings();
         }
 
@@ -111,6 +112,8 @@ public sealed partial class CS2Votes : BasePlugin, IPluginConfig<PluginConfig>
         ResetRtv();
         ResetEndMatchVote();
         CancelEmptyHome();
+        _emptySince = DateTime.MinValue;
+        _nextEmptyCheck = DateTime.MinValue;
         _voteMapCooldownUntil = DateTime.MinValue;
         _gameRules = null;
 
@@ -278,7 +281,7 @@ public sealed partial class CS2Votes : BasePlugin, IPluginConfig<PluginConfig>
             m.MapName.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
     }
 
-    private void ScheduleMapChange(MapEntry map, float delay, string reason)
+    private void ScheduleMapChange(MapEntry map, float delay, string reason, bool reloadCurrent = false)
     {
         if (_changing)
             return;
@@ -287,17 +290,21 @@ public sealed partial class CS2Votes : BasePlugin, IPluginConfig<PluginConfig>
         _state.PendingId = map.Id;
         SaveState();
         Logger.LogInformation("Map change to {Name} ({Id}) in {Delay}s: {Reason}", map.Name, map.Id, delay, reason);
-        _changeTimer = AddTimer(Math.Max(0.1f, delay), () => ChangeMapNow(map), TimerFlags.STOP_ON_MAPCHANGE);
+        _changeTimer = AddTimer(Math.Max(0.1f, delay), () => ChangeMapNow(map, reloadCurrent), TimerFlags.STOP_ON_MAPCHANGE);
     }
 
-    private void ChangeMapNow(MapEntry map)
+    private void ChangeMapNow(MapEntry map, bool reloadCurrent = false)
     {
         // The mapgroup's next entry must not win the race. After Redline that entry is Deadlock.
         SetConVar("mp_match_end_changelevel", "0");
         SetConVar("mp_endmatch_votenextmap", "0");
         // Stock maps are Valve levels. Workshop maps still load by file id.
+        // A reload of the current workshop map uses ds_workshop_changelevel.
+        // host_workshop_map of the current id does not reset the match clock.
         if (map.Stock)
             Server.ExecuteCommand($"changelevel {map.MapName}");
+        else if (reloadCurrent)
+            Server.ExecuteCommand($"ds_workshop_changelevel {map.MapName}");
         else
             Server.ExecuteCommand($"host_workshop_map {map.Id}");
 
@@ -348,6 +355,12 @@ public sealed partial class CS2Votes : BasePlugin, IPluginConfig<PluginConfig>
     private static List<CCSPlayerController> Humans() => Utilities.GetPlayers()
         .Where(p => p is { IsValid: true, IsBot: false, IsHLTV: false, Connected: PlayerConnectedState.Connected })
         .ToList();
+
+    // Someone is here or still connecting. An empty-map reload must not cut them.
+    private static bool HumanAround() => Utilities.GetPlayers().Any(p =>
+        p is { IsValid: true, IsBot: false, IsHLTV: false } &&
+        p.Connected != PlayerConnectedState.Disconnected &&
+        p.Connected != PlayerConnectedState.NeverConnected);
 
     private static bool IsHuman(CCSPlayerController? p) => p is { IsValid: true, IsBot: false, IsHLTV: false };
 
@@ -416,6 +429,7 @@ public sealed partial class CS2Votes : BasePlugin, IPluginConfig<PluginConfig>
             return HookResult.Continue;
 
         CancelEmptyHome();
+        _emptySince = DateTime.MinValue;
         AddTimer(10f, () =>
         {
             if (player is { IsValid: true } && !_changing)
