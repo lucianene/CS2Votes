@@ -43,6 +43,13 @@ public sealed partial class CS2Votes
     public void CmdCurrentMap(CCSPlayerController? player, CommandInfo info) => ShowCurrentMap(player);
     [ConsoleCommand("css_timeleft", "Show the rounds left on this map")]
     public void CmdTimeLeft(CCSPlayerController? player, CommandInfo info) => ShowTimeLeft(player);
+    [ConsoleCommand("css_extend", "Extend this map to double the rounds and the time limit")]
+    [CommandHelper(whoCanExecute: CommandUsage.CLIENT_ONLY)]
+    public void CmdExtend(CCSPlayerController? player, CommandInfo info)
+    {
+        if (IsHuman(player))
+            DoExtend(player!);
+    }
     [ConsoleCommand("css_maps", "Show the map pool")]
     [ConsoleCommand("css_maplist", "Show the map pool")]
     public void CmdMaps(CCSPlayerController? player, CommandInfo info) => ShowMapList(player);

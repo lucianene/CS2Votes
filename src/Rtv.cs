@@ -1,3 +1,4 @@
+using System.Globalization;
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Modules.Cvars;
@@ -13,6 +14,11 @@ public sealed partial class CS2Votes
     private readonly HashSet<ulong> _rtvVoters = [];
     private bool _rtvPassed;
     private int? _savedMaxRounds;
+    // Round and time caps the map started with, read after the cfg exec.
+    private bool _extended;
+    private bool _limitsCaptured;
+    private int _baseMaxRounds;
+    private int _baseTimeLimitMinutes;
     private void ResetRtv()
     {
         _rtvVoters.Clear();
@@ -167,4 +173,108 @@ public sealed partial class CS2Votes
         var current = ConVar.Find("mp_maxrounds")?.GetPrimitiveValue<int>();
         if (current != value)
             Server.ExecuteCommand($"mp_maxrounds {value}");
-}   }
+    }
+
+    /// <summary>
+    /// Put the pre-extend caps back, then forget the extend. Cancel-vote still
+    /// uses <see cref="RestoreMaxRounds"/> so a cancelled RTV keeps the extension.
+    /// </summary>
+    private void ReleaseExtendedLimits()
+    {
+        if (_extended && (_baseMaxRounds > 0 || _baseTimeLimitMinutes > 0))
+        {
+            if (_baseMaxRounds > 0)
+                Server.ExecuteCommand($"mp_maxrounds {_baseMaxRounds}");
+            if (_baseTimeLimitMinutes > 0)
+                Server.ExecuteCommand($"mp_timelimit {_baseTimeLimitMinutes}");
+            _savedMaxRounds = null;
+        }
+        else
+        {
+            RestoreMaxRounds();
+        }
+
+        ResetExtend();
+    }
+
+    private void ResetExtend()
+    {
+        _extended = false;
+        _limitsCaptured = false;
+        _baseMaxRounds = 0;
+        _baseTimeLimitMinutes = 0;
+    }
+
+    /// <summary>
+    /// Remember the live caps. A later call refreshes them until !extend
+    /// has doubled them, and then writes the doubled caps again so a late
+    /// cfg exec cannot put the short limit back.
+    /// </summary>
+    private void CaptureOrReapplyLimits()
+    {
+        if (_extended)
+        {
+            ApplyExtendedLimits();
+            return;
+        }
+
+        var rounds = MaxRounds;
+        var minutes = TimeLimitMinutes;
+        if (rounds <= 0 && minutes <= 0)
+            return;
+        _baseMaxRounds = rounds;
+        _baseTimeLimitMinutes = minutes;
+        _limitsCaptured = true;
+    }
+
+    private void DoExtend(CCSPlayerController player)
+    {
+        if (MatchIsEnding || _rtvPassed)
+        {
+            Reply(player, "extend.too_late");
+            return;
+        }
+        if (_extended)
+        {
+            Reply(player, "extend.already", DoubledRounds, DoubledMinutes);
+            return;
+        }
+
+        CaptureOrReapplyLimits();
+        if (!_limitsCaptured)
+        {
+            Reply(player, "extend.not_ready");
+            return;
+        }
+
+        _extended = true;
+        ApplyExtendedLimits();
+        Broadcast("extend.done", player.PlayerName, DoubledRounds, DoubledMinutes);
+        Logger.LogInformation("{Player} extended the map: mp_maxrounds {Rounds}, mp_timelimit {Minutes}",
+            player.PlayerName, DoubledRounds, DoubledMinutes);
+    }
+
+    private void ApplyExtendedLimits()
+    {
+        if (_baseMaxRounds > 0)
+            Server.ExecuteCommand($"mp_maxrounds {DoubledRounds}");
+        if (_baseTimeLimitMinutes > 0)
+            Server.ExecuteCommand($"mp_timelimit {DoubledMinutes}");
+    }
+
+    private int DoubledRounds => _baseMaxRounds * 2;
+    private int DoubledMinutes => _baseTimeLimitMinutes * 2;
+
+    private int TimeLimitMinutes
+    {
+        get
+        {
+            var raw = ConVar.Find("mp_timelimit")?.StringValue;
+            if (string.IsNullOrWhiteSpace(raw))
+                return 0;
+            if (!float.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var minutes))
+                return 0;
+            return (int)Math.Round(minutes);
+        }
+    }
+}

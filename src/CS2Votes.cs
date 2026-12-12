@@ -93,6 +93,7 @@ public sealed partial class CS2Votes : BasePlugin, IPluginConfig<PluginConfig>
         {
             _currentMap = ResolveCurrentMap();
             _emptySince = DateTime.MinValue;
+            CaptureOrReapplyLimits();
             ApplyServerSettings();
         }
 
@@ -120,7 +121,9 @@ public sealed partial class CS2Votes : BasePlugin, IPluginConfig<PluginConfig>
         _voteMapCooldownUntil = DateTime.MinValue;
         _gameRules = null;
 
-        RestoreMaxRounds();
+        // An extend must not survive the map change. RTV saved the doubled cap,
+        // and restoring that here would make the next map twice as long.
+        ReleaseExtendedLimits();
 
         _currentMap = ResolveCurrentMap();
         if (_currentMap != null)
@@ -138,8 +141,16 @@ public sealed partial class CS2Votes : BasePlugin, IPluginConfig<PluginConfig>
         Server.ExecuteCommand($"mapgroup {Config.MapGroup}");
 
         // configs run after OnMapStart
-        AddTimer(1.0f, ApplyServerSettings, TimerFlags.STOP_ON_MAPCHANGE);
-        AddTimer(8.0f, ApplyServerSettings, TimerFlags.STOP_ON_MAPCHANGE);
+        AddTimer(1.0f, () =>
+        {
+            CaptureOrReapplyLimits();
+            ApplyServerSettings();
+        }, TimerFlags.STOP_ON_MAPCHANGE);
+        AddTimer(8.0f, () =>
+        {
+            CaptureOrReapplyLimits();
+            ApplyServerSettings();
+        }, TimerFlags.STOP_ON_MAPCHANGE);
     }
 
     private void OnMapEnd()
@@ -169,7 +180,8 @@ public sealed partial class CS2Votes : BasePlugin, IPluginConfig<PluginConfig>
         Server.ExecuteCommand($"mapgroup {Config.MapGroup}");
         var engineVote = vote.Enabled && UseNativeUi && _nextMap == null;
         SetConVar("mp_endmatch_votenextmap", engineVote ? "1" : "0");
-        SetConVar("mp_endmatch_votenextmap_keepcurrent", "0");
+        // The ballot includes the map that is running. 0 makes the engine drop that tile.
+        SetConVar("mp_endmatch_votenextmap_keepcurrent", "1");
         SetConVar("mp_endmatch_votenextleveltime", vote.VoteSeconds.ToString());
         SetConVar("mp_match_restart_delay", (vote.VoteSeconds + vote.ChangeDelaySeconds + 12).ToString());
         SetConVar("mp_match_end_changelevel", "0");
@@ -288,7 +300,7 @@ public sealed partial class CS2Votes : BasePlugin, IPluginConfig<PluginConfig>
     {
         if (_changing)
             return;
-        // Same-map reload is the empty-server clock reset. A live vote must not do it.
+        // Same-map reload is the empty-server clock reset, or a vote to stay.
         if (!reloadCurrent && _currentMap?.Id == map.Id)
         {
             Logger.LogInformation("Staying on {Name}. The same map reloads only when nobody is online.", map.Name);
@@ -491,6 +503,9 @@ public sealed partial class CS2Votes : BasePlugin, IPluginConfig<PluginConfig>
                     break;
                 case "timeleft":
                     ShowTimeLeft(player);
+                    break;
+                case "extend":
+                    DoExtend(player);
                     break;
             }
         });

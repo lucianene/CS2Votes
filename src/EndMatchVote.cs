@@ -87,23 +87,36 @@ public sealed partial class CS2Votes
         return HookResult.Continue;
     }
 
-    // pool without recently played maps. Never fewer than two options if the pool allows it.
+    // The current map stays on the ballot. ExcludeRecentMaps counts it as the
+    // first slot, so 1 keeps the rest of the pool and a higher value drops
+    // that many older maps. Never fewer than two options if the pool allows it.
     private List<MapEntry> BuildVoteOptions()
     {
-        var excluded = _state.History.Take(Config.EndMatchVote.ExcludeRecentMaps).ToHashSet();
-        if (_currentMap != null && Config.EndMatchVote.ExcludeRecentMaps > 0)
-            excluded.Add(_currentMap.Id);
+        var olderSlots = Math.Max(0, Config.EndMatchVote.ExcludeRecentMaps - (_currentMap == null ? 0 : 1));
+        var excluded = _state.History
+            .Where(id => _currentMap == null || id != _currentMap.Id)
+            .Take(olderSlots)
+            .ToHashSet();
 
         var pool = Config.Maps.Where(m => !excluded.Contains(m.Id)).ToList();
         if (pool.Count < 2)
-            pool = Config.Maps.Where(m => m.Id != _currentMap?.Id).ToList();
-        if (pool.Count == 0)
             pool = [.. Config.Maps];
 
-        // random subset when the pool is larger than the panel
-        return pool
+        var picked = pool
             .OrderBy(_ => Random.Shared.Next())
             .Take(Config.EndMatchVote.MaxOptions)
+            .ToList();
+        // A trimmed ballot still offers the map that is running.
+        if (_currentMap != null
+            && pool.Any(m => m.Id == _currentMap.Id)
+            && picked.All(m => m.Id != _currentMap.Id))
+        {
+            if (picked.Count >= Config.EndMatchVote.MaxOptions && picked.Count > 0)
+                picked.RemoveAt(picked.Count - 1);
+            picked.Add(_currentMap);
+        }
+
+        return picked
             .OrderBy(m => Config.Maps.IndexOf(m))
             .ToList();
     }
@@ -205,7 +218,10 @@ public sealed partial class CS2Votes
         {
             var slot = i;
             var map = _voteOptions[i];
-            menu.Items.Add(new HudMenuItem(map.Name, true, p =>
+            var label = map.Id == _currentMap?.Id
+                ? $"{map.Name} {T(player, "menu.current_suffix")}"
+                : map.Name;
+            menu.Items.Add(new HudMenuItem(label, true, p =>
             {
                 if (!_voteActive || _nativeVote)
                     return;
@@ -410,7 +426,10 @@ public sealed partial class CS2Votes
             return;
         }
 
-        if (fromEngine)
+        var replay = _currentMap != null && chosen.Id == _currentMap.Id;
+        if (replay)
+            Broadcast("endmatch.replay", chosen.Name);
+        else if (fromEngine)
             Broadcast("endmatch.nextmap_set", chosen.Name);
         else if (total == 0)
             Broadcast("endmatch.no_votes", chosen.Name);
@@ -418,8 +437,9 @@ public sealed partial class CS2Votes
             Broadcast("endmatch.tie", chosen.Name, chosenVotes);
         else
             Broadcast("endmatch.result", chosen.Name, chosenVotes, total);
-        BroadcastCenter("center.nextmap", chosen.Name);
-        ScheduleMapChange(chosen, Config.EndMatchVote.ChangeDelaySeconds, "end-of-match vote");
+        BroadcastCenter(replay ? "center.replay" : "center.nextmap", chosen.Name);
+        ScheduleMapChange(chosen, Config.EndMatchVote.ChangeDelaySeconds,
+            replay ? "end-of-match vote, stay" : "end-of-match vote", reloadCurrent: replay);
     }
 
     // Empty server goes to the first map. Reloading that same map resets curtime.

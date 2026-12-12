@@ -22,7 +22,11 @@ public sealed class EndMatchVoteConfig
     [JsonPropertyName("VoteSeconds")] public int VoteSeconds { get; set; } = 20;
     /// <summary>seconds between the result and the map change</summary>
     [JsonPropertyName("ChangeDelaySeconds")] public int ChangeDelaySeconds { get; set; } = 6;
-    /// <summary>How many of the last played maps (the current map included) are left out of the vote</summary>
+    /// <summary>
+    /// How many of the last played maps are left out of the vote. The current map
+    /// always stays on the ballot, and it counts as the first of these slots, so 1
+    /// keeps the whole pool and a higher value drops that many older maps.
+    /// </summary>
     [JsonPropertyName("ExcludeRecentMaps")] public int ExcludeRecentMaps { get; set; } = 1;
     /// <summary>maximum options on the panel (the engine supports 10)</summary>
     [JsonPropertyName("MaxOptions")] public int MaxOptions { get; set; } = 10;
