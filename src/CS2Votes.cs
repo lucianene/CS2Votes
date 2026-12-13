@@ -14,7 +14,7 @@ namespace CS2Votes;
 public sealed partial class CS2Votes : BasePlugin, IPluginConfig<PluginConfig>
 {
     public override string ModuleName => "CS2Votes";
-    public override string ModuleVersion => "1.1.5";
+    public override string ModuleVersion => "1.2.0";
     public override string ModuleAuthor => "OrangStudio";
     public override string ModuleDescription => "Workshop map voting RTV";
     public PluginConfig Config { get; set; } = new();
