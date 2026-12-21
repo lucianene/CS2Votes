@@ -62,7 +62,7 @@ public sealed partial class CS2Votes
         ApplyServerSettings();
 
         // Nobody online: stay on the first map. Do not roll the mapgroup.
-        // A player still connecting counts. Only a bot-only server reloads in place.
+        // A player still connecting counts. A bot-only server restarts in place.
         if (!HumanAround())
         {
             HoldEmptyServer();
@@ -442,8 +442,10 @@ public sealed partial class CS2Votes
             replay ? "end-of-match vote, stay" : "end-of-match vote", reloadCurrent: replay);
     }
 
-    // Empty server goes to the first map. Reloading that same map resets curtime.
-    // mp_restartgame does not.
+    // Empty server goes to the first map. Reloading that same map every match
+    // drops anyone who joins during the workshop load. mp_restartgame starts
+    // the next match in place. WatchEmptyMap still reloads after 30 minutes
+    // so curtime does not go stale.
     private void HoldEmptyServer()
     {
         CancelEmptyHome();
@@ -452,10 +454,19 @@ public sealed partial class CS2Votes
         SetConVar("mp_endmatch_votenextmap", "0");
         var same = _currentMap?.Id == home.Id;
         if (same)
-            Logger.LogInformation("No players online. Reloading {Map} to reset the match clock.", home.Name);
-        else
-            Logger.LogInformation("No players online. Next map is {Map}.", home.Name);
-        ScheduleMapChange(home, Config.EndMatchVote.ChangeDelaySeconds, same ? "reset match clock" : "empty server", reloadCurrent: same);
+        {
+            Logger.LogInformation("No players online. Restarting the match on {Map}.", home.Name);
+            AddTimer(Math.Max(1f, Config.EndMatchVote.ChangeDelaySeconds), () =>
+            {
+                if (_changing)
+                    return;
+                Server.ExecuteCommand("mp_restartgame 1");
+                ResetEndMatchVote();
+            }, TimerFlags.STOP_ON_MAPCHANGE);
+            return;
+        }
+        Logger.LogInformation("No players online. Next map is {Map}.", home.Name);
+        ScheduleMapChange(home, Config.EndMatchVote.ChangeDelaySeconds, "empty server");
     }
 
     // Game timers follow curtime, which does not advance while nobody is in,
