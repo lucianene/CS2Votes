@@ -490,8 +490,13 @@ public sealed partial class CS2Votes
             _emptySince = now;
         if ((now - _mapStartedAt).TotalSeconds < EmptySettleSeconds)
             return;
+        // A map outside the pool, such as aim_nuke, never gets a disconnect
+        // when nobody joined. Send an empty server back to the home map.
         if (_currentMap?.Id != HomeMap.Id)
+        {
+            WatchEmptyServer();
             return;
+        }
         if ((now - _emptySince).TotalSeconds < EmptyReloadSeconds)
             return;
 
